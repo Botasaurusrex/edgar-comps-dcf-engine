@@ -1,0 +1,16 @@
+# SEC response cache (companyfacts payloads reach tens of MB)
+.edgar_cache/
+
+# Local user-specific config (contains your SEC User-Agent)
+edgarval.config.json
+
+# Generated outputs
+*.csv
+*.xlsx
+web_workbooks/
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>EDGAR Filing Company Search Results</title>
+  <entry>
+    <title>Apple Inc. (0000320193) (Filer)</title>
+    <link rel="alternate" href="..."/>
+  </entry>
+  <entry>
+    <title>DELL TECHNOLOGIES INC. (0001571996) (Filer)</title>
+    <link rel="alternate" href="..."/>
+  </entry>
+  <entry>
+    <title>HP INC (0000047217) (Filer)</title>
+    <link rel="alternate" href="..."/>
+  </entry>
+  <entry>
+    <title>SUPER MICRO COMPUTER, INC. (0001375365) (Filer)</title>
+    <link rel="alternate" href="..."/>
+  </entry>
+</feed>
