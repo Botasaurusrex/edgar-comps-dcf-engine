@@ -30,6 +30,53 @@ values**. Type a ticker in the browser or the CLI; get an auditable model.
 Domain notes and the deliberate non-goals (LTM-only multiples, no
 auto-EBITDA-scrubbing, financial-issuer exclusion) are documented below.
 
+## Architecture
+
+XBRL filings flow through a normalization layer into three valuation
+engines, then into the Excel writer. **Market data (prices/share counts)
+bypasses normalization** — it has no XBRL tags to resolve — and feeds the
+Comps and DCF engines directly (the 3-statement engine uses none).
+
+```mermaid
+flowchart TD
+    EDGAR["SEC EDGAR XBRL<br/>raw financials, filings"]
+    MKT["Market data feed<br/>live / manual prices, share counts"]
+
+    subgraph NORM ["Normalization layer — confidence-flagged, never guesses"]
+      direction LR
+      N1["tag resolution<br/>(recency-aware)"] --> N2["dedup<br/>(as-reported / restated)"] --> N3["period classify<br/>+ LTM build"]
+    end
+
+    EDGAR --> NORM
+    NORM --> COMPS["Comps engine<br/>EV bridge, multiples, medians,<br/>peer-select, calendarize"]
+    NORM --> DCF["DCF engine<br/>UFCF, WACC, terminal, sensitivity"]
+    NORM --> TS["3-statement engine<br/>IS / BS / CF, iterative circularity"]
+
+    MKT -. prices .-> COMPS
+    MKT -. prices .-> DCF
+
+    COMPS --> XL["Excel writer<br/>live formulas, audit trail"]
+    DCF --> XL
+    TS --> XL
+
+    ENTRY["Web UI / CLI · service.py"] -. orchestrates .-> EDGAR
+
+    classDef src fill:#eef2f7,stroke:#cbd5e1,color:#1f2937;
+    classDef proc fill:#e6f7f4,stroke:#14b8a6,color:#0f766e;
+    classDef mkt fill:#fdf1e0,stroke:#f59e0b,color:#8a4b06;
+    class EDGAR,ENTRY src;
+    class MKT mkt;
+    class N1,N2,N3,COMPS,DCF,TS,XL proc;
+```
+
+| Layer | Modules |
+|---|---|
+| Data sources | `client.py`, `facts.py`, `tickers.py`, `marketdata.py` |
+| Normalization | `resolve.py`, `dedup.py`, `periods.py`, `ltm.py`, `normalize.py`, `guards.py` |
+| Engines | `comps.py` · `peers.py` · `calendarize.py`, `dcf.py`, `threestatement.py` |
+| Excel writer | `workbook.py` |
+| Entry points | `service.py`, `webapp.py`, `__main__.py` |
+
 ## Install
 
 ```bash

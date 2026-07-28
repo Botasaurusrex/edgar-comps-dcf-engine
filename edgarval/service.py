@@ -16,7 +16,7 @@ from .comps import CompsModel, build_peer
 from .dcf import HORIZONS, seed_from_target, value
 from .facts import parse_company_facts
 from .guards import OutOfScope, check_financial_institution, check_taxonomy
-from .marketdata import ManualProvider
+from .marketdata import ChainProvider, LivePriceProvider, ManualProvider
 from .threestatement import project_three_statement, seed_three_statement
 from .tickers import resolve_ticker
 from .workbook import write_comps_workbook
@@ -157,10 +157,13 @@ def _load(client, ticker):
 
 
 def run_analysis(client, ticker, *, price=None, peer_specs=None, auto_peers=False,
-                 dcf=True, three_statement=False, calendarize=False,
+                 auto_price=False, dcf=True, three_statement=False, calendarize=False,
                  prefer="as_reported", subtract_sti=True, out_dir=".",
                  max_candidates=25, max_peers=8, size_band=3.0) -> AnalysisResult:
-    """Full pipeline for one ticker. Raises KeyError / OutOfScope on bad input."""
+    """Full pipeline for one ticker. Raises KeyError / OutOfScope on bad input.
+
+    When ``auto_price`` is set, any price the user didn't supply is fetched
+    live (Stooq → Yahoo); user-supplied prices always win."""
     from pathlib import Path
 
     warnings: list[str] = []
@@ -179,7 +182,8 @@ def run_analysis(client, ticker, *, price=None, peer_specs=None, auto_peers=Fals
                 prices[tk.strip().upper()] = float(val_)
         else:
             peer_tickers.append(spec.strip())
-    provider = ManualProvider(prices)
+    manual_tickers = set(prices)
+    provider = ChainProvider(prices, LivePriceProvider()) if auto_price else ManualProvider(prices)
 
     target = build_peer(ticker, title, facts, provider, prefer=prefer)
     warnings += [f"{ticker.upper()}: {w}" for w in target.warnings]
@@ -198,6 +202,19 @@ def run_analysis(client, ticker, *, price=None, peer_specs=None, auto_peers=Fals
                                             max_candidates, max_peers, size_band, prefer)
         warnings += msgs
 
+    # auto-selected peers are built with no price provider (fast) — fetch
+    # their prices now, only for the handful that were actually selected
+    if auto_price:
+        for p in peer_objs:
+            if p.price is None:
+                p.price = provider.price(p.ticker)
+    fetched = [f"{p.ticker} ${p.price:,.2f}" for p in [target, *peer_objs]
+               if auto_price and p.ticker not in manual_tickers and p.price is not None]
+    if fetched:
+        warnings.append("auto-fetched prices (Stooq/Yahoo): " + ", ".join(fetched))
+    if auto_price and target.price is None:
+        warnings.append(f"could not auto-fetch a price for {ticker.upper()}; enter it manually for the DCF")
+
     model = CompsModel(target=target, peers=peer_objs, subtract_sti=subtract_sti)
 
     # build the workbook
@@ -209,6 +226,8 @@ def run_analysis(client, ticker, *, price=None, peer_specs=None, auto_peers=Fals
     # computed views for the browser
     view = {
         "as_of": target.rows["revenue"].period_end if "revenue" in target.rows else None,
+        "price": target.price,
+        "price_auto": bool(auto_price and ticker.upper() not in manual_tickers and target.price is not None),
         "financials": _financials_view(target),
         "comps": _comps_view(model) if peer_objs else None,
         "dcf": _dcf_view(target, target.price, subtract_sti) if dcf else None,
@@ -269,7 +288,21 @@ def auto_select_peers(client, target, target_cik, sic, max_candidates, max_peers
         cands.append(PeerCandidate(cik10=cik, name=name, ticker=tkr,
                                    revenue=rev, ebit_margin=oi / rev))
 
-    ranked = select_peers(target_rev, target_margin, cands, size_band=size_band,
-                          max_peers=max_peers, exclude_ciks={target_cik})
-    msgs.append(f"auto-peers: selected {len(ranked)} peers")
+    # Widen the size band automatically until peers appear — a mega-cap like
+    # NVDA/AAPL has almost nothing within 3x, so start there and back off.
+    bands = [b for b in sorted({size_band, 6.0, 15.0, 40.0, 100.0}) if b >= size_band]
+    ranked = []
+    for b in bands:
+        ranked = select_peers(target_rev, target_margin, cands, size_band=b,
+                              max_peers=max_peers, exclude_ciks={target_cik})
+        if ranked:
+            if b != size_band:
+                msgs.append(f"auto-peers: no peers within {size_band:g}x revenue; "
+                            f"widened the size band to {b:g}x")
+            break
+    if not ranked:
+        msgs.append("auto-peers: no comparable peers found even at a wide size band; "
+                    "try entering peers manually")
+    else:
+        msgs.append(f"auto-peers: selected {len(ranked)} peers")
     return [built[s.candidate.cik10] for s in ranked], msgs

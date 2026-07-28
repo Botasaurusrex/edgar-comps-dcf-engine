@@ -18,6 +18,8 @@ import json
 from pathlib import Path
 from typing import Protocol
 
+import requests
+
 
 class MarketDataProvider(Protocol):
     """Anything that can supply a share price for a ticker.
@@ -54,3 +56,87 @@ class ManualProvider:
 
     def price(self, ticker: str) -> float | None:
         return self._prices.get(ticker.upper())
+
+
+# --------------------------------------------------------------------------
+# live provider — fetch the current price from free, keyless endpoints
+# --------------------------------------------------------------------------
+
+def parse_stooq_csv(text: str) -> float | None:
+    """Stooq CSV: header + one data row 'Symbol,Date,Time,Open,High,Low,Close,Volume'.
+    Returns the close, or None if the symbol wasn't found (fields come back 'N/D')."""
+    lines = [ln for ln in text.strip().splitlines() if ln]
+    if len(lines) < 2:
+        return None
+    cols = lines[1].split(",")
+    if len(cols) < 7:
+        return None
+    try:
+        return float(cols[6])          # Close
+    except ValueError:
+        return None                    # 'N/D' for an unknown ticker
+
+
+def parse_yahoo_json(payload: dict) -> float | None:
+    """Pull regularMarketPrice from a Yahoo chart response."""
+    try:
+        return float(payload["chart"]["result"][0]["meta"]["regularMarketPrice"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+class LivePriceProvider:
+    """Fetch the latest price from Stooq (primary) then Yahoo Finance
+    (fallback). No API key. Failures return None so callers fall back to a
+    manual price rather than crashing. Caches within its lifetime."""
+
+    def __init__(self, session=None, timeout: float = 10.0):
+        self._session = session or requests.Session()
+        self._session.headers.setdefault("User-Agent", "edgarval/0.1 (research tool)")
+        self._timeout = timeout
+        self._cache: dict[str, float | None] = {}
+
+    def price(self, ticker: str) -> float | None:
+        t = ticker.upper()
+        if t in self._cache:
+            return self._cache[t]
+        p = self._stooq(t)
+        if p is None:
+            p = self._yahoo(t)
+        self._cache[t] = p
+        return p
+
+    def _stooq(self, t: str) -> float | None:
+        try:
+            url = f"https://stooq.com/q/l/?s={t.lower()}.us&f=sd2t2ohlcv&h&e=csv"
+            r = self._session.get(url, timeout=self._timeout)
+            if r.status_code == 200:
+                return parse_stooq_csv(r.text)
+        except requests.RequestException:
+            pass
+        return None
+
+    def _yahoo(self, t: str) -> float | None:
+        try:
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{t}"
+            r = self._session.get(url, timeout=self._timeout,
+                                  headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code == 200:
+                return parse_yahoo_json(r.json())
+        except (requests.RequestException, ValueError):
+            pass
+        return None
+
+
+class ChainProvider:
+    """Manual prices first (user-supplied always win), then a live lookup."""
+
+    def __init__(self, manual: dict[str, float] | None, live: MarketDataProvider):
+        self._manual = {k.upper(): float(v) for k, v in (manual or {}).items()}
+        self._live = live
+
+    def price(self, ticker: str) -> float | None:
+        t = ticker.upper()
+        if t in self._manual:
+            return self._manual[t]
+        return self._live.price(t)

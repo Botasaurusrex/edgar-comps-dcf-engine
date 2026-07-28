@@ -94,7 +94,7 @@ PAGE = r"""<!doctype html>
     <form id="f" onsubmit="return run(event)">
       <div class="row">
         <div class="field"><label>Ticker</label><input type="text" id="ticker" placeholder="AAPL" required></div>
-        <div class="field"><label>Share price ($)</label><input type="text" id="price" placeholder="212" inputmode="decimal"></div>
+        <div class="field"><label>Share price ($)</label><input type="text" id="price" placeholder="auto" inputmode="decimal"></div>
         <div class="field" style="flex:1;min-width:200px"><label>Peers (optional, e.g. MSFT=505, GOOGL=185)</label>
           <input type="text" id="peers" placeholder="leave blank, or list peers"></div>
         <button id="go" type="submit">Run model</button>
@@ -105,8 +105,9 @@ PAGE = r"""<!doctype html>
         <label><input type="checkbox" id="cal"> Calendarize peers</label>
         <label><input type="checkbox" id="auto"> Auto-select peers (slow)</label>
       </div>
-      <div class="hint">Price powers the DCF (WACC) and comps equity value. Peers can each carry a price
-        like <code>MSFT=505</code>. Auto-select scans the industry — it fetches many filings and can take a minute.</div>
+      <div class="hint">Leave price blank to <b>auto-fetch the current quote</b> (Stooq/Yahoo); type one to override.
+        Peers can each carry a price like <code>MSFT=505</code>, or leave them bare to auto-fetch too.
+        Auto-select scans the industry — it fetches many filings and can take a minute.</div>
     </form>
   </div>
 
@@ -151,7 +152,9 @@ async function run(e){
 function render(d){
   const v=d.view; let h="";
   h += `<div class="card"><h2>${d.company} (${d.ticker})</h2>
-        <div class="muted small">LTM as of ${v.as_of||"—"} · $ in millions</div>`;
+        <div class="muted small">LTM as of ${v.as_of||"—"} · $ in millions`;
+  if(v.price!=null) h += ` · price ${px(v.price)}${v.price_auto?' <span class="pill MEDIUM">auto-fetched</span>':''}`;
+  h += `</div>`;
   if(d.warnings && d.warnings.length)
     h += `<div class="warn">${d.warnings.map(w=>"• "+w).join("<br>")}</div>`;
   h += `</div>`;
@@ -194,15 +197,21 @@ function render(d){
   // comps
   if(v.comps){
     const c=v.comps;
+    const missingPrice = c.peers.some(p=>p.ev==null);
     h += `<div class="card"><h2>Comparable companies</h2><table><thead><tr>
-      <th>Company</th><th>EV ($mm)</th><th>EV/Rev</th><th>EV/EBITDA</th><th>P/E</th></tr></thead><tbody>`;
-    const rowHtml = (p,cls="")=>`<tr class="${cls}"><td>${p.ticker}${p.name?` <span class="muted small">${p.name.slice(0,22)}</span>`:""}</td>
-      <td>${mm(p.ev)}</td><td>${mult(p.ev_revenue)}</td><td>${mult(p.ev_ebitda)}</td><td>${mult(p.pe)}</td></tr>`;
-    h += rowHtml(c.target)+`<tr><td colspan="5" class="muted small" style="padding-top:12px">Peers</td></tr>`;
+      <th>Company</th><th>Revenue</th><th>EBITDA</th><th>EV</th><th>EV/Rev</th><th>EV/EBITDA</th><th>P/E</th></tr></thead><tbody>`;
+    const rowHtml = (p,cls="")=>`<tr class="${cls}"><td>${p.ticker}${p.name?` <span class="muted small">${p.name.slice(0,20)}</span>`:""}</td>
+      <td>${mm(p.revenue)}</td><td>${mm(p.ebitda)}</td><td>${mm(p.ev)}</td>
+      <td>${mult(p.ev_revenue)}</td><td>${mult(p.ev_ebitda)}</td><td>${mult(p.pe)}</td></tr>`;
+    h += rowHtml(c.target)+`<tr><td colspan="7" class="muted small" style="padding-top:12px">Peers</td></tr>`;
     for(const p of c.peers) h += rowHtml(p);
-    h += `<tr class="median"><td>Median (peers)</td><td>—</td><td>${mult(c.stats.ev_revenue.median)}</td>
+    h += `<tr class="median"><td>Median (peers)</td><td>—</td><td>—</td><td>—</td><td>${mult(c.stats.ev_revenue.median)}</td>
           <td>${mult(c.stats.ev_ebitda.median)}</td><td>${mult(c.stats.pe.median)}</td></tr>`;
     h += `</tbody></table>`;
+    if(missingPrice)
+      h += `<div class="warn">Multiples need a current price for each peer. Add them in the
+            <b>Peers</b> box (e.g. <code>AMD=140, AMAT=190</code>) or type them into the blue price
+            cells on the workbook's Inputs sheet — the multiples then compute live.</div>`;
     if(c.implied_price!=null)
       h += `<div class="big"><div class="stat"><div class="k">Implied price (median EV/EBITDA)</div>
             <div class="v">${px(c.implied_price)}</div></div></div>`;
@@ -283,7 +292,8 @@ def make_handler(client, out_dir: Path):
             try:
                 result = run_analysis(
                     client, ticker, price=price, peer_specs=peer_specs,
-                    auto_peers=bool(req.get("auto_peers")), dcf=bool(req.get("dcf", True)),
+                    auto_peers=bool(req.get("auto_peers")), auto_price=True,
+                    dcf=bool(req.get("dcf", True)),
                     three_statement=bool(req.get("three_statement")),
                     calendarize=bool(req.get("calendarize")), out_dir=str(out_dir),
                 )
